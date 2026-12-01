@@ -88,7 +88,6 @@ def create_programare(prog: ProgramareCreate, conn=Depends(get_db)):
 
 @router.put("/{id_programare}/status")
 def update_status(id_programare: int, data: ProgramareStatusUpdate, conn=Depends(get_db)):
-    """Anulare sau marcare ca neprezentat (doar pentru programari inca active)."""
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -112,7 +111,6 @@ def deschide_comanda(
     user: dict = Depends(require_role("OPERATOR")),
     conn=Depends(get_db),
 ):
-    """Transforma programarea in comanda (procedura din baza de date)."""
     if user["id_angajat"] is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="contul nu are un angajat asociat")
 

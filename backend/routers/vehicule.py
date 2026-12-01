@@ -55,3 +55,19 @@ def create_vehicul(vehicul: VehiculCreate, conn=Depends(get_db)):
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="exista deja un vehicul inregistrat cu aceasta serie de sasiu sau numar de inmatriculare",
             )
+
+@router.get("/{id_vehicul}/istoric",
+            dependencies=[Depends(require_role("OPERATOR", "INSPECTOR"))])
+def get_istoric_vehicul(id_vehicul: int, conn=Depends(get_db)):
+    """Comenzi, inspectii ITP si programari ale vehiculului, din v_istoric_vehicul."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT data_eveniment, tip, id_referinta, descriere
+            FROM v_istoric_vehicul
+            WHERE id_vehicul = %s
+            ORDER BY data_eveniment DESC, tip
+            """,
+            (id_vehicul,),
+        )
+        return cur.fetchall()

@@ -3,7 +3,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from routers import auth, clienti, vehicule, comenzi, itp, admin, referinte, programari, piese
+from routers import auth, clienti, vehicule, comenzi, itp, admin, referinte, programari, piese, rapoarte
 
 app = FastAPI(
     title="Service Auto & ITP API",
@@ -68,6 +68,7 @@ app.include_router(admin.router)
 app.include_router(referinte.router)
 app.include_router(programari.router)
 app.include_router(piese.router)
+app.include_router(rapoarte.router)
 
 
 @app.get("/")

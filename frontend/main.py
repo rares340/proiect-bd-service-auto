@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QTabWidget, QTableWidget,
     QTableWidgetItem, QMessageBox, QFormLayout, QComboBox, QTextEdit, QHeaderView,
-    QInputDialog, QDateEdit, QDateTimeEdit, QAbstractItemView, QCheckBox
+    QInputDialog, QDateEdit, QDateTimeEdit, QAbstractItemView, QCheckBox, QDialog, QSpinBox
 )
 from PyQt6.QtGui import QColor
 
@@ -118,6 +118,8 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(ProgramariTab(), "Programari")
             self.tabs.addTab(ComenziTab(), "Comenzi")
             self.tabs.addTab(PieseTab(), "Piese & Stoc")
+            self.tabs.addTab(ExpirariWidget(), "ITP expirari")
+            self.tabs.addTab(RapoarteTab(), "Rapoarte")
             self.tabs.addTab(AiTab(), "Diagnoza AI")
         elif rol == "INSPECTOR":
             self.tabs.addTab(ItpTab(), "Statie ITP")
@@ -182,6 +184,10 @@ class ClientiTab(QWidget):
         self.table_vehicule = tabel_simplu(["ID", "Nr. inmatriculare", "Marca", "Model", "Motorizare",
                                             "Combustibil", "An", "Norma poluare", "Serie sasiu"])
         layout.addWidget(self.table_vehicule, 1)
+
+        istoric_btn = QPushButton("Istoric vehicul selectat")
+        istoric_btn.clicked.connect(self.arata_istoric)
+        layout.addWidget(istoric_btn)
 
         # ---- vehicul nou
         rand1 = QHBoxLayout()
@@ -288,6 +294,15 @@ class ClientiTab(QWidget):
              v["combustibil"], v["an_fabricatie"], v["norma_poluare"], v["serie_sasiu"]]
             for v in vehicule
         ])
+
+    def arata_istoric(self):
+        randuri = self.table_vehicule.selectionModel().selectedRows()
+        if not randuri:
+            QMessageBox.warning(self, "Atentie", "Selectati un vehicul din tabel")
+            return
+        r = randuri[0].row()
+        IstoricDialog(int(self.table_vehicule.item(r, 0).text()),
+                      self.table_vehicule.item(r, 1).text(), self).exec()
 
     def add_vehicul(self):
         sel = self._client_selectat()
@@ -667,7 +682,7 @@ class ProgramariTab(QWidget):
         maine_la_9 = QDateTime(QDate.currentDate().addDays(1), QTime(9, 0))
         self.dt_in = QDateTimeEdit(maine_la_9)
         self.dt_in.setCalendarPopup(True)
-        self.dt_in.setDisplayFormat("yyyy-MM-dd HH:mm")
+        self.dt_in.setDisplayFormat("dd.MM.yyyy HH:mm")
         self.durata_in = QLineEdit()
         self.durata_in.setPlaceholderText("Durata (ore)")
         self.durata_in.setMaximumWidth(100)
@@ -687,7 +702,7 @@ class ProgramariTab(QWidget):
         filtru.addWidget(QLabel("Ziua:"))
         self.zi_in = QDateEdit(QDate.currentDate())
         self.zi_in.setCalendarPopup(True)
-        self.zi_in.setDisplayFormat("yyyy-MM-dd")
+        self.zi_in.setDisplayFormat("dd.MM.yyyy")
         zi_btn = QPushButton("Arata ziua")
         zi_btn.clicked.connect(lambda: self.incarca())
         toate_btn = QPushButton("Toate")
@@ -760,7 +775,7 @@ class ProgramariTab(QWidget):
             return
 
         umple_tabel(self.table, [
-            [p["id_programare"], p["data_programare"].replace("T", " ")[:16], p["nr_inmatriculare"],
+            [p["id_programare"], QDateTime.fromString(p["data_programare"], Qt.DateFormat.ISODate).toString("dd.MM.yyyy HH:mm"), p["nr_inmatriculare"],
              p["client_nume"], p["lucrare"], p["durata_estimata_ore"], p["status"], p["id_comanda"] or "-"]
             for p in programari
         ])
@@ -1108,43 +1123,293 @@ class CatalogTab(QWidget):
         self.incarca()
 
 
-class ItpTab(QWidget):
+# Fiecare raport: adresa din API, ce controale are (perioada sau luni) si coloanele afisate
+RAPOARTE = {
+    "Productivitate mecanici": {
+        "url": "/rapoarte/productivitate", "perioada": True,
+        "coloane": [("Loc", "loc_clasament"), ("Mecanic", "mecanic_nume"), ("Comenzi", "nr_comenzi"),
+                    ("Ore lucrate", "total_ore"), ("Venit manopera", "venit_manopera"),
+                    ("Ore medii / comanda", "ore_medii_pe_comanda")],
+    },
+    "Profitabilitate pe lucrare": {
+        "url": "/rapoarte/profitabilitate", "perioada": True,
+        "coloane": [("Lucrare", "lucrare_denumire"), ("Nr. lucrari", "nr_lucrari"),
+                    ("Ore reale", "ore_reale"), ("Ore standard", "ore_standard"),
+                    ("Abatere (%)", "abatere_procent"), ("Venit manopera", "venit_manopera"),
+                    ("Venit / ora", "venit_pe_ora")],
+    },
+    "Piese fara rulaj": {
+        "url": "/rapoarte/piese-fara-rulaj", "luni": True,
+        "coloane": [("Cod", "cod_piesa"), ("Piesa", "piesa_denumire"), ("Categorie", "categorie_piesa"),
+                    ("Stoc", "stoc"), ("Valoare stoc", "valoare_stoc"), ("Furnizor", "furnizor"),
+                    ("Ultima utilizare", "ultima_utilizare")],
+    },
+    "Rata de respingere ITP": {
+        "url": "/rapoarte/respingere-itp", "perioada": True,
+        "coloane": [("Marca", "marca"), ("Combustibil", "combustibil"), ("Inspectii", "inspectii"),
+                    ("Respinse", "respinse"), ("Rata respingere (%)", "rata_respingere"),
+                    ("Franare medie (%)", "franare_medie")],
+    },
+}
+
+
+class RapoarteTab(QWidget):
     def __init__(self):
         super().__init__()
         layout = QVBoxLayout()
+
+        rand = QHBoxLayout()
+        self.raport_in = QComboBox()
+        self.raport_in.addItems(list(RAPOARTE))
+        self.raport_in.currentTextChanged.connect(self.actualizeaza_controale)
+
+        self.start_lbl = QLabel("De la:")
+        self.start_in = QDateEdit(QDate.currentDate().addDays(-365))
+        self.end_lbl = QLabel("Pana la:")
+        self.end_in = QDateEdit(QDate.currentDate())
+        for d in (self.start_in, self.end_in):
+            d.setCalendarPopup(True)
+            d.setDisplayFormat("dd.MM.yyyy")
+
+        self.luni_lbl = QLabel("Nefolosite in ultimele:")
+        self.luni_in = QSpinBox()
+        self.luni_in.setRange(1, 120)
+        self.luni_in.setValue(12)
+        self.luni_in.setSuffix(" luni")
+
+        genereaza_btn = QPushButton("Genereaza")
+        genereaza_btn.setStyleSheet("background-color: #2b5797; color: white; font-weight: bold;")
+        genereaza_btn.clicked.connect(self.genereaza)
+
+        rand.addWidget(self.raport_in)
+        for w in (self.start_lbl, self.start_in, self.end_lbl, self.end_in, self.luni_lbl, self.luni_in):
+            rand.addWidget(w)
+        rand.addWidget(genereaza_btn)
+        rand.addStretch()
+        layout.addLayout(rand)
+
+        self.rezumat_lbl = QLabel("")
+        layout.addWidget(self.rezumat_lbl)
+
+        self.table = tabel_simplu([])
+        layout.addWidget(self.table)
+
+        self.setLayout(layout)
+        self.actualizeaza_controale(self.raport_in.currentText())
+
+    def actualizeaza_controale(self, nume):
+        """Arata doar controalele de care are nevoie raportul ales."""
+        cfg = RAPOARTE[nume]
+        perioada = cfg.get("perioada", False)
+        luni = cfg.get("luni", False)
+        for w in (self.start_lbl, self.start_in, self.end_lbl, self.end_in):
+            w.setVisible(perioada)
+        for w in (self.luni_lbl, self.luni_in):
+            w.setVisible(luni)
+        self.table.setRowCount(0)
+        self.rezumat_lbl.setText("")
+
+    def genereaza(self):
+        cfg = RAPOARTE[self.raport_in.currentText()]
+        params = {}
+        if cfg.get("perioada"):
+            params = {"start": self.start_in.date().toString(Qt.DateFormat.ISODate),
+                      "end": self.end_in.date().toString(Qt.DateFormat.ISODate)}
+        if cfg.get("luni"):
+            params = {"luni": self.luni_in.value()}
+
+        try:
+            randuri = api.get(cfg["url"], params=params)
+        except ApiError as e:
+            QMessageBox.warning(self, "Eroare", str(e))
+            return
+
+        coloane = cfg["coloane"]
+        self.table.setColumnCount(len(coloane))
+        self.table.setHorizontalHeaderLabels([titlu for titlu, _ in coloane])
+        umple_tabel(self.table, [[r[cheie] for _, cheie in coloane] for r in randuri])
+        self.rezumat_lbl.setText(f"{len(randuri)} rezultate" if randuri
+                                 else "Niciun rezultat pentru criteriile alese")
+
+
+class IstoricDialog(QDialog):
+    """Toate evenimentele unui vehicul: comenzi, inspectii ITP, programari."""
+
+    def __init__(self, id_vehicul, nr_inmatriculare, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Istoric vehicul {nr_inmatriculare}")
+        self.resize(780, 450)
+        layout = QVBoxLayout()
+        table = tabel_simplu(["Data", "Tip", "Detalii"])
+        layout.addWidget(table)
+        inchide_btn = QPushButton("Inchide")
+        inchide_btn.clicked.connect(self.accept)
+        layout.addWidget(inchide_btn)
+        self.setLayout(layout)
+
+        try:
+            evenimente = api.get(f"/vehicule/{id_vehicul}/istoric")
+        except ApiError as e:
+            QMessageBox.warning(self, "Eroare", str(e))
+            return
+
+        def data_scurta(text):
+            text = text.replace("T", " ")
+            return text[:10] if text.endswith("00:00:00") else text[:16]
+
+        umple_tabel(table, [[data_scurta(e["data_eveniment"]), e["tip"], e["descriere"]]
+                            for e in evenimente])
+
+
+class ExpirariWidget(QWidget):
+    """ITP care expira curand sau a expirat (vizibil pentru operator si inspector)."""
+
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout()
+
+        rand = QHBoxLayout()
+        rand.addWidget(QLabel("<b>ITP care expira in urmatoarele</b>"))
+        self.zile_in = QSpinBox()
+        self.zile_in.setRange(1, 365)
+        self.zile_in.setValue(30)
+        self.zile_in.setSuffix(" zile")
+        afiseaza_btn = QPushButton("Afiseaza")
+        afiseaza_btn.clicked.connect(self.incarca)
+        rand.addWidget(self.zile_in)
+        rand.addWidget(afiseaza_btn)
+        rand.addStretch()
+        layout.addLayout(rand)
+
+        self.table = tabel_simplu(["Nr. inmatriculare", "Vehicul", "Client", "Telefon",
+                                   "Data expirare", "Zile ramase", "Stare"])
+        layout.addWidget(self.table)
+
+        self.setLayout(layout)
+        self.incarca()
+
+    def incarca(self):
+        try:
+            lista = api.get("/itp/expirari", params={"zile": self.zile_in.value()})
+        except ApiError as e:
+            QMessageBox.warning(self, "Eroare", str(e))
+            return
+        umple_tabel(self.table, [
+            [v["nr_inmatriculare"], v["marca_model"], v["client_nume"], v["client_telefon"],
+             v["data_expirare"], v["zile_ramase"], v["stare"]]
+            for v in lista
+        ])
+        for r, v in enumerate(lista):          # cele deja expirate apar in rosu
+            if v["stare"] == "EXPIRATA":
+                for c in range(self.table.columnCount()):
+                    item = self.table.item(r, c)
+                    item.setBackground(QColor("#f8c8c8"))
+                    item.setForeground(QColor("#600000"))
+
+
+class ItpTab(QWidget):
+    def __init__(self):
+        super().__init__()
+        self._istoric_id = None
+        layout = QVBoxLayout()
         layout.addWidget(QLabel("<b>Inspectie tehnica periodica</b>"))
 
-        form = QFormLayout()
-        self.vid_itp = QLineEdit()
+        # ---- vehicul
+        rand0 = QHBoxLayout()
+        self.vehicul_in = QComboBox()
+        self.vehicul_in.setEditable(True)
+        self.vehicul_in.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.vehicul_in.lineEdit().setPlaceholderText("Vehicul (scrieti nr. inmatriculare)")
+        self.vehicul_in.editTextChanged.connect(lambda _: self.incarca_istoric())
+        reincarca_btn = QPushButton("Reincarca vehicule")
+        reincarca_btn.clicked.connect(self.incarca_vehicule)
+        rand0.addWidget(self.vehicul_in, 1)
+        rand0.addWidget(reincarca_btn)
+        layout.addLayout(rand0)
+
+        # ---- masuratori
+        rand1 = QHBoxLayout()
         self.km_itp = QLineEdit()
+        self.km_itp.setPlaceholderText("Kilometraj")
         self.co_itp = QLineEdit()
+        self.co_itp.setPlaceholderText("Emisii CO (%)")
         self.frane_itp = QLineEdit()
+        self.frane_itp.setPlaceholderText("Eficienta franare (%)")
         self.conv_itp = QLineEdit()
+        self.conv_itp.setPlaceholderText("Convergenta")
         self.rezultat_itp = QComboBox()
         self.rezultat_itp.addItems(["ADMIS", "RESPINS"])
-
-        form.addRow("ID Vehicul:", self.vid_itp)
-        form.addRow("Kilometraj:", self.km_itp)
-        form.addRow("Emisii CO (%):", self.co_itp)
-        form.addRow("Eficienta franare (%):", self.frane_itp)
-        form.addRow("Convergenta:", self.conv_itp)
-        form.addRow("Decizie inspector:", self.rezultat_itp)
-
         btn = QPushButton("Inregistreaza inspectia")
         btn.setStyleSheet("background-color: #008a00; color: white; font-weight: bold;")
         btn.clicked.connect(self.inregistreaza_itp)
+        for w in (self.km_itp, self.co_itp, self.frane_itp, self.conv_itp, self.rezultat_itp, btn):
+            rand1.addWidget(w)
+        layout.addLayout(rand1)
 
-        layout.addLayout(form)
-        layout.addWidget(btn)
-        layout.addStretch()
+        # ---- istoricul vehiculului ales
+        layout.addWidget(QLabel("<b>Istoric inspectii pentru vehiculul ales</b>"))
+        self.istoric_table = tabel_simplu(["Data", "Km", "CO", "Frane (%)", "Convergenta",
+                                           "Rezultat", "Expira", "Inspector"])
+        layout.addWidget(self.istoric_table, 1)
+
+        # ---- expirari
+        self.expirari = ExpirariWidget()
+        layout.addWidget(self.expirari, 1)
+
         self.setLayout(layout)
+        self.incarca_vehicule()
 
     @staticmethod
     def _float_sau_none(text: str):
         text = text.strip()
-        return float(text) if text else None
+        return float(text.replace(",", ".")) if text else None
+
+    def incarca_vehicule(self):
+        try:
+            vehicule = api.get("/vehicule")
+        except ApiError as e:
+            QMessageBox.warning(self, "Eroare", str(e))
+            return
+        self.vehicul_in.clear()
+        for v in vehicule:
+            self.vehicul_in.addItem(f"{v['nr_inmatriculare']} - {v['marca']} {v['model']}", v["id_vehicul"])
+        self.vehicul_in.setCurrentIndex(-1)
+
+    def _id_vehicul(self):
+        idx = self.vehicul_in.findText(self.vehicul_in.currentText(), Qt.MatchFlag.MatchFixedString)
+        return self.vehicul_in.itemData(idx) if idx >= 0 else None
+
+    def incarca_istoric(self, force=False):
+        id_vehicul = self._id_vehicul()
+        if id_vehicul is None:
+            self._istoric_id = None
+            self.istoric_table.setRowCount(0)
+            return
+        if id_vehicul == self._istoric_id and not force:
+            return
+        try:
+            lista = api.get("/itp", params={"id_vehicul": id_vehicul})
+        except ApiError as e:
+            QMessageBox.warning(self, "Eroare", str(e))
+            return
+        self._istoric_id = id_vehicul
+        umple_tabel(self.istoric_table, [
+            [i["data_inspectie"], i["km"], i["emisii_co"], i["eficienta_franare"],
+             i["convergenta"], i["rezultat"], i["data_expirare"] or "-", i["inspector"]]
+            for i in lista
+        ])
+        for r, i in enumerate(lista):          # inspectiile respinse apar in rosu
+            if i["rezultat"] == "RESPINS":
+                for c in range(self.istoric_table.columnCount()):
+                    item = self.istoric_table.item(r, c)
+                    item.setBackground(QColor("#f8c8c8"))
+                    item.setForeground(QColor("#600000"))
 
     def inregistreaza_itp(self):
+        id_vehicul = self._id_vehicul()
+        if id_vehicul is None:
+            QMessageBox.warning(self, "Atentie", "Alegeti un vehicul din lista")
+            return
         try:
             payload = {
                 "km": int(self.km_itp.text().strip()),
@@ -1152,7 +1417,7 @@ class ItpTab(QWidget):
                 "eficienta_franare": self._float_sau_none(self.frane_itp.text()),
                 "convergenta": self._float_sau_none(self.conv_itp.text()),
                 "rezultat": self.rezultat_itp.currentText(),
-                "id_vehicul": int(self.vid_itp.text().strip()),
+                "id_vehicul": id_vehicul,
             }
         except ValueError:
             QMessageBox.warning(self, "Eroare", "Verificati datele numerice introduse")
@@ -1164,11 +1429,13 @@ class ItpTab(QWidget):
             QMessageBox.critical(self, "Inspectie refuzata", str(e))
             return
 
-        exp = data.get("data_expirare") or "-"
+        for w in (self.km_itp, self.co_itp, self.frane_itp, self.conv_itp):
+            w.clear()
+        self.incarca_istoric(force=True)
+        self.expirari.incarca()
         QMessageBox.information(
             self, "Inspectie inregistrata",
-            f"Rezultat: {data['rezultat']}\nData expirare: {exp}"
-        )
+            f"Rezultat: {data['rezultat']}\nData expirare: {data.get('data_expirare') or '-'}")
 
 
 class AiTab(QWidget):
