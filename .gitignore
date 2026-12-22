@@ -8,3 +8,4 @@ venv/
 sql/script_tabele.sql
 PLAN_IMPLEMENTARE.md
 backend.zip
+*.zip
